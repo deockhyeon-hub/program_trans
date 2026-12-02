@@ -73,10 +73,11 @@ const gemini = {
   modelVersion: "gemini-test",
   usageMetadata: { promptTokenCount: 14, candidatesTokenCount: 4, thoughtsTokenCount: 2 },
 };
-const claude = (text) => sse([
+const claude = (text, complete = true) => sse([
   { type: "message_start", message: { model: "claude-test", usage: { input_tokens: 12 } } },
   { type: "content_block_delta", delta: { type: "text_delta", text } },
   { type: "message_delta", usage: { output_tokens: 3 } },
+  ...(complete ? [{ type: "message_stop" }] : []),
 ]);
 
 const streamRequest = { text: "안녕하세요", stream: true };
@@ -158,6 +159,20 @@ test("번역 속도", { timeout: 5000 }, async (t) => {
       ["ocr", "claude-test", "first timeout"],
     ]);
     assert.ok(rows[1].first_ms >= 75);
+  });
+
+  await t.test("Claude 받아 적기가 두 번 다 끝 신호 없이 끊기면 원문을 비우고 실패를 기록한다", async () => {
+    const before = claudeCalls;
+    geminiReply = (_signal, ocr) => ocr ? sse([], true) : sse([gemini]);
+    claudeReply = () => claude("partial", false);
+    const { data } = await call("/api/translate", {
+      ...streamRequest, images: [{ mediaType: "image/png", data: "AA==" }],
+    });
+    assert.equal(claudeCalls - before, 2);
+    assert.equal(result(data).translation, "Gemini");
+    assert.equal(data.find(({ type }) => type === "source")?.text || "", "");
+    const { kind, error_reason } = logRows().at(-1);
+    assert.deepEqual([kind, error_reason], ["ocr", "network_error"]);
   });
 
   await t.test("최종 실패와 예비 전환 이유를 함께 한 줄로 남긴다", async () => {

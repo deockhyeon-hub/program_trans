@@ -832,6 +832,7 @@ return { res, data };
 }
 let text = "";
 let stop = null;
+let messageStopped = false;
 let model = "";
 let streamError = null;
 const usage = {};
@@ -846,6 +847,8 @@ onText?.(text);
 } else if (ev.type === "message_delta") {
 stop = ev.delta?.stop_reason ?? stop;
 Object.assign(usage, ev.usage || {});
+} else if (ev.type === "message_stop") {
+messageStopped = true;
 } else if (ev.type === "error") {
 streamError = ev.error || { type: "api_error" };
 }
@@ -857,6 +860,7 @@ if (streamError) {
 const status = streamError.type === "overloaded_error" ? 529 : streamError.type === "rate_limit_error" ? 429 : 500;
 return { res: { ok: false, status }, data: { error: streamError } };
 }
+if (!messageStopped && !stop) return { res: null, data: null, netError: "stream: incomplete" };
 return { res, data: { model, stop_reason: stop, usage, content: [{ type: "text", text }] } };
 }
 

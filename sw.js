@@ -52,7 +52,7 @@ registerRoute(
 // 10분 동안 옛 JS 를 돌려준다(11-19 실측). cache: "no-cache" 로 매번 서버에 물어본다(안 바뀌었으면 304 로 가벼움).
 registerRoute(
   (c) => sameOrigin(c) && ["style", "script", "manifest"].includes(c.request.destination),
-  new NetworkFirst({ cacheName: "biztr-static-v2", networkTimeoutSeconds: 3, fetchOptions: { cache: "no-cache" } }),
+  new NetworkFirst({ cacheName: "biztr-static", networkTimeoutSeconds: 3, fetchOptions: { cache: "no-cache" } }),
 );
 registerRoute(
   (c) => sameOrigin(c) && (["image", "font"].includes(c.request.destination) || c.url.pathname.endsWith(".woff2")),
@@ -61,5 +61,5 @@ registerRoute(
 
 // 옛 손수 캐시(biztr-shell-v*)는 지운다.
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("biztr-shell-") || k === "biztr-static").map((k) => caches.delete(k)))));
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("biztr-shell-")).map((k) => caches.delete(k)))));
 });
