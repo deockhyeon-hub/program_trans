@@ -13,7 +13,7 @@ import {
 const $ = (id) => document.getElementById(id);
 
 // 화면 판(설정 맨 아래에 보인다). 배포할 때 고친다 — 직원 기기가 새 판인지 확인하는 용도.
-const APP_BUILD = "11-19 22:40";
+const APP_BUILD = "12-02 23:43";
 
 let auth = api.loadAuth();          // { token, user, expiresAt }
 let state = null;                    // 로그인 후 채워진다
@@ -1016,6 +1016,7 @@ function openSettings() {
   $("set-account-email").textContent = auth?.user?.email ?? "";
   $("set-account-role").textContent = auth?.user?.role === "admin" ? "관리자" : "직원";
   $("set-admin").hidden = auth?.user?.role !== "admin";
+  loadAdminSpeed();
   $("set-invite-result").hidden = true;
   $("set-invite-result").textContent = "";
   el.dlgSettings.showModal();
@@ -1029,6 +1030,26 @@ function openSettings() {
         : "캡처 · 복사한 사진을 입력칸 위에 미리 보여 줍니다. 처음 한 번 「허용」이 필요합니다.";
       $("set-clip-on").hidden = state !== "prompt";
     });
+  }
+}
+
+async function loadAdminSpeed() {
+  const line = $("set-admin-speed");
+  if (!line) return;
+  line.hidden = true;
+  const account = auth;
+  if (account?.user?.role !== "admin" || !api.adminSpeed) return;
+  try {
+    const { byKind } = await api.adminSpeed(account.token);
+    if (auth !== account) return;
+    const text = byKind.text;
+    const seconds = (ms) => (ms / 1000).toFixed(1);
+    line.textContent = text.count
+      ? `최근 7일 번역 속도: 글 가운데 ${seconds(text.total.median)}초 · 90% ${seconds(text.total.p90)}초 · 예비 ${text.fallbacks}건`
+      : "최근 7일 글 번역 기록이 없습니다.";
+    line.hidden = false;
+  } catch {
+    // 이전 워커를 쓰거나 오프라인이면 속도 줄을 숨긴다.
   }
 }
 

@@ -277,4 +277,6 @@ export const syncPush = (token, payload) =>
 export const createInvites = (token, payload) =>
   request("/api/admin/invites", { method: "POST", token, body: payload });
 
+export const adminSpeed = (token) => request("/api/admin/speed?days=7", { token });
+
 export const adminOverview = (token) => request("/api/admin/overview", { token });

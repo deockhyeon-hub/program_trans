@@ -1,0 +1,26 @@
+# TRSPEED_1203 인계
+
+- 가지는 `wt/1203-transspeed`, 마지막으로 확인한 커밋과 로컬 `origin/main` 기준은 `4b7322517fce1421a38b95092b790a27f9890510`이다.
+- `git fetch -q origin`은 작업 트리의 `FETCH_HEAD`가 읽기 전용이라 실패했다. 로컬 원격 참조와 작업 시작 시 인계 파일 유무를 확인했다.
+- 변경은 이 작업 폴더에만 있다. 작업 경로는 `/tmp/claude-0/-home-user/411f0f9e-d0d0-58c3-ac27-e6006022249f/scratchpad/wt_trans`다. 총괄 지시에 따라 커밋, push, DEVLOG 작성은 총괄 몫이다.
+
+## 한 일
+
+- `worker/index.js`에서 첫 글자 마감을 Gemini 연결 시작부터 센다. 글 8초, 사진 번역과 받아 적기 15초다. 각각 `GEMINI_FIRST_TEXT_MS`, `GEMINI_FIRST_IMAGE_MS`로 바꿀 수 있다. 생각 조각과 번역문이 시작되기 전 JSON 조각은 마감을 늘리지 않는다. 출력 시작 뒤 멈춤은 12초이며 `GEMINI_IDLE_MS`로 바꿀 수 있다. 예비 전환 이유는 `first timeout`, `idle timeout`이다. 일부 번역을 이미 보낸 경우 기존처럼 지우고 Claude에서 처음부터 보낸다.
+- `translate_log`는 번역과 받아 적기 작업마다 한 줄을 기록한다. 최종 모델과 해당 모델의 토큰 수, 예비 전환 이유, 최종 실패 이유(`error_reason`), 첫 글자와 완료 시간을 저장한다. 첫 글자는 요청 중 처음 나타난 글이고, 사진 번역 완료 시간은 따로 기록하는 받아 적기 시간을 빼고 센다. 번역 내용과 모델 오류 본문은 기록에서 제외했다. 약 100줄에 한 번씩 30일 지난 기록을 정리한다.
+- `GET /api/admin/speed?days=7`는 관리자에게 글, 사진, 받아 적기별 건수, 첫 글자와 완료 시간의 가운데값·90%·최대, 예비 전환 건수·이유별 건수, 완료까지 10초 넘은 건수를 돌려준다. 조회 기간은 1~30일이다. 첫 글자가 없는 건은 완료 시간과 건수에 잡힌다.
+- `js/app.js`, `js/api.js`, `index.html`에 관리자용 최근 7일 글 번역 요약을 추가했다. `sw.js` 정적 파일 캐시는 `biztr-static-v2`로 올렸다.
+- `tools/translate-speed.test.mjs`는 가짜 Gemini·Claude와 Node 22 내장 SQLite로 Worker의 API 경로를 시험한다.
+
+## 시험
+
+- `node tools/translate-speed.test.mjs` — 9개 항목 통과. 연결·첫 글자 50ms, 받아 적기 80ms, 조각 사이 60ms로 줄여 시험했다. 기록·정리·쓰기 실패·관리자 403·요약 계산도 확인했다.
+- `node tools/humanize/humanize.test.mjs` — 40/40 통과.
+- `node --check worker/index.js`, `js/*.js`, `sw.js`, `tools/translate-speed.test.mjs` 문법 검사 및 `git diff --check` 통과.
+
+## 남은 일
+
+- 배포 환경에서 Worker를 먼저 `npx wrangler deploy`로 배포한다. 새 D1 표는 Worker가 첫 요청에서 만든다. 이 클라우드에서 Worker 배포는 할 수 없다.
+- 승인 뒤 앱 변경을 `main`에 합쳐 GitHub Pages에 반영한다. 실서비스 번역 속도와 관리자 화면은 배포 후 확인할 수 있다. 새 기록이 쌓이면 글·사진·받아 적기별 예비 전환 빈도와 10초 초과 건수를 본다.
+
+- 12-02 23:44 한국 시각에 Codex가 변경과 모의 시험을 마치고 총괄에 인계했다.

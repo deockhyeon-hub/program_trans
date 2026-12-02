@@ -186,11 +186,26 @@ input_tokens INTEGER NOT NULL DEFAULT 0,
 output_tokens INTEGER NOT NULL DEFAULT 0,
 PRIMARY KEY (user_id, day)
 )`,
+`CREATE TABLE IF NOT EXISTS translate_log (
+id INTEGER PRIMARY KEY,
+user_id TEXT NOT NULL,
+at INTEGER NOT NULL,
+kind TEXT NOT NULL,
+model TEXT NOT NULL,
+fallback_reason TEXT,
+error_reason TEXT,
+first_ms INTEGER,
+total_ms INTEGER NOT NULL,
+in_tok INTEGER NOT NULL,
+out_tok INTEGER NOT NULL,
+thoughts INTEGER NOT NULL
+)`,
+`CREATE INDEX IF NOT EXISTS idx_translate_log_at ON translate_log(at)`,
 ];
 
 let schemaReady = false;
 
-// 표 만들기 9개를 한 번에 보낸다(예전엔 9번 왕복 → 첫 요청이 느리고 실패할 자리가 많았다).
+// 표와 인덱스 만들기를 한 번에 보낸다.
 async function ensureSchema(env) {
 if (schemaReady) return;
 await env.DB.batch(SCHEMA.map((sql) => env.DB.prepare(sql)));
@@ -766,38 +781,6 @@ const msg = data?.error?.message || "";
 return type === "forbidden" || /request not allowed/i.test(msg);
 }
 
-// 한 번 보내기. 네트워크가 끊겨도 예외를 던지지 않고 { res: null } 로 돌려준다.
-async function postAnthropicOnce(request) {
-let res;
-try {
-res = await fetch(ANTHROPIC_URL, {
-method: "POST",
-headers: request.headers,
-body: JSON.stringify(request.body),
-});
-} catch (err) {
-return { res: null, data: null, netError: String(err?.message || err) };
-}
-let data = null;
-try {
-data = await res.json();
-} catch {
-data = null;
-}
-return { res, data };
-}
-
-// 잠깐의 혼잡(429 · 5xx · 529)과 네트워크 끊김은 한 번 더 보내 본다.
-async function postAnthropic(request) {
-let out = await postAnthropicOnce(request);
-const s = out.res ? out.res.status : 0;
-if (s === 0 || s === 429 || s >= 500) {
-await sleep(s === 429 ? 1500 : 700);
-out = await postAnthropicOnce(request);
-}
-return out;
-}
-
 // Anthropic SSE 를 사건 하나씩 꺼낸다.
 // signal 이 끊기면(시간 초과) 읽기를 멈춘다 — 몸통이 멈춘 채 기다리지 않게.
 async function* sseEvents(stream, signal) {
@@ -911,9 +894,13 @@ function geminiHeaders(env) {
 return { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY };
 }
 
-// 시간 초과(밀리초). 모의 시험에서만 env 로 줄인다.
-function geminiTimeouts(env) {
-return { connect: Number(env.GEMINI_CONNECT_MS) || GEMINI_CONNECT_MS, idle: Number(env.GEMINI_IDLE_MS) || GEMINI_IDLE_MS };
+// 첫 글자 마감은 연결부터 잰다. 시험에서도 env 로 바꿀 수 있다.
+function geminiTimeouts(env, image) {
+const first = Number(image ? env.GEMINI_FIRST_IMAGE_MS : env.GEMINI_FIRST_TEXT_MS);
+return {
+first: first > 0 && Number.isFinite(first) ? first : image ? 15000 : 8000,
+idle: Number(env.GEMINI_IDLE_MS) || 12000,
+};
 }
 
 function geminiImageParts(images) {
@@ -941,7 +928,7 @@ thinkingConfig: { thinkingLevel: geminiLevel(model, wanted) },
 },
 },
 headers: geminiHeaders(env),
-timeouts: geminiTimeouts(env),
+timeouts: geminiTimeouts(env, images.length > 0),
 };
 }
 
@@ -957,7 +944,8 @@ thinkingConfig: { thinkingLevel: geminiLevel(model, geminiThinking || GEMINI_THI
 },
 },
 headers: geminiHeaders(env),
-timeouts: geminiTimeouts(env),
+timeouts: geminiTimeouts(env, true),
+ocr: true,
 };
 }
 
@@ -994,15 +982,12 @@ thoughts_tokens: u?.thoughtsTokenCount || 0,
 };
 }
 
-// 연결 · 조각 사이가 이만큼 조용하면 끊긴 것으로 본다(시간 초과 → Claude 로 한 번).
-const GEMINI_CONNECT_MS = 30000;
-const GEMINI_IDLE_MS = 30000;
-
-// 흘려받기 한 번. 돌려주는 모양은 postAnthropicStreamOnce 와 같다 — 생각 조각(thought)은 버린다.
+// 연결부터 실제 출력이 시작될 때까지는 마감을 연장하지 않는다.
 async function postGeminiStreamOnce(request, onText) {
 const ctrl = new AbortController();
-const limits = request.timeouts || { connect: GEMINI_CONNECT_MS, idle: GEMINI_IDLE_MS };
-let timer = setTimeout(() => ctrl.abort("connect timeout"), limits.connect);
+const limits = request.timeouts;
+let timer = setTimeout(() => ctrl.abort("first timeout"), limits.first);
+let started = false;
 const touch = () => {
 clearTimeout(timer);
 timer = setTimeout(() => ctrl.abort("idle timeout"), limits.idle);
@@ -1020,13 +1005,14 @@ clearTimeout(timer);
 return { res: null, data: null, netError: String(ctrl.signal.reason || err?.message || err) };
 }
 if (!res.ok) {
-clearTimeout(timer);
 let data = null;
 try {
 data = await res.json();
 } catch {
 data = null;
 }
+clearTimeout(timer);
+if (ctrl.signal.aborted) return { res: null, data: null, netError: ctrl.signal.reason };
 if (Array.isArray(data)) data = data[0] || null;
 return { res, data };
 }
@@ -1037,9 +1023,8 @@ let model = request.model;
 let usage = null;
 let streamError = null;
 try {
-touch();
 for await (const ev of sseEvents(res.body, ctrl.signal)) {
-touch();
+if (ctrl.signal.aborted) break;
 if (ev.error) {
 streamError = ev.error;
 continue;
@@ -1052,18 +1037,22 @@ if (!cand) continue;
 if (cand.finishReason) finish = cand.finishReason;
 let grew = false;
 for (const part of cand.content?.parts || []) {
-if (part.thought || typeof part.text !== "string") continue;
+if (part.thought || typeof part.text !== "string" || !part.text) continue;
 text += part.text;
 grew = true;
 }
-if (grew) onText?.(text);
+if (grew) {
+if (!started) started = Boolean((request.ocr ? text : partialField(text, "translation")?.text)?.trim());
+if (started) touch();
+onText?.(text);
+}
 }
 } catch (err) {
-return { res: null, data: null, netError: `stream: ${String(ctrl.signal.reason || err?.message || err)}` };
+return { res: null, data: null, netError: ctrl.signal.reason || `stream: ${String(err?.message || err)}` };
 } finally {
 clearTimeout(timer);
 }
-if (ctrl.signal.aborted) return { res: null, data: null, netError: `stream: ${String(ctrl.signal.reason || "aborted")}` };
+if (ctrl.signal.aborted) return { res: null, data: null, netError: ctrl.signal.reason };
 if (streamError) {
 const code = Number(streamError.code) || 500;
 return { res: { ok: false, status: code }, data: { error: streamError } };
@@ -1124,32 +1113,80 @@ images.push({ mediaType, data });
 return { images };
 }
 
+const SPEED_DAY_MS = 86400000;
+const SPEED_RETENTION_DAYS = 30;
+
+function recordSpeed(env, ctx, user, kind, at, speed) {
+const write = (async () => {
+try {
+await env.DB.prepare(
+`INSERT INTO translate_log
+(user_id, at, kind, model, fallback_reason, error_reason, first_ms, total_ms, in_tok, out_tok, thoughts)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+).bind(
+user.id, at, kind, speed.model, speed.fallback, speed.error, speed.first, speed.total,
+usageTokens(speed.usage), speed.usage?.output_tokens || 0, speed.usage?.thoughts_tokens || 0,
+).run();
+if (Math.random() < 0.01) {
+await env.DB.prepare("DELETE FROM translate_log WHERE at < ?")
+.bind(Date.now() - SPEED_RETENTION_DAYS * SPEED_DAY_MS).run();
+}
+} catch {
+console.error("translate speed log write failed");
+}
+})();
+ctx?.waitUntil?.(write);
+}
+
+// 저장할 이유는 일정한 값만 쓴다. 모델 오류 본문은 입력 내용이 섞일 수 있다.
+function speedReason(out) {
+if (out.netError === "first timeout" || out.netError === "idle timeout") return out.netError;
+return out.res ? `http_${out.res.status}` : "network_error";
+}
+
 // 이미지 글자 받아 적기(OCR_MODEL). 실패해도 번역은 살린다(원문만 비게 된다).
-// Gemini 받아 적기가 429 · 5xx · 시간 초과면 한 번만 Claude(FALLBACK_MODEL)로.
-async function runOcr(env, images, ocrModel, geminiThinking = "") {
+async function runOcr(env, ctx, user, images, ocrModel, geminiThinking = "") {
 const t0 = Date.now();
-let used = ocrModel;
+const speed = { model: ocrModel, fallback: null, error: "server_error", first: null };
+const onText = (text) => {
+if (speed.first === null && text.trim()) speed.first = Date.now() - t0;
+};
+try {
 let out;
 if (isGemini(ocrModel) && env.GEMINI_API_KEY) {
-out = await postGeminiStreamOnce(buildGeminiOcrRequest(env, images, ocrModel, geminiThinking), null);
-const s = out.res ? out.res.status : 0;
-if (s === 0 || s === 429 || s >= 500) {
-console.error("gemini ocr → claude", s, out.netError || out.data?.error?.message || "");
-used = FALLBACK_MODEL;
-out = await postAnthropic(buildOcrRequest(env, images, FALLBACK_MODEL));
+out = await postGeminiStreamOnce(buildGeminiOcrRequest(env, images, ocrModel, geminiThinking), onText);
+const status = out.res?.status || 0;
+if (!status || status === 429 || status >= 500) {
+speed.fallback = speedReason(out);
+console.error("gemini ocr → claude", status, speed.fallback);
 }
-} else {
-if (isGemini(ocrModel)) used = FALLBACK_MODEL; // 키가 아직 없으면 예비로
-out = await postAnthropic(buildOcrRequest(env, images, used));
+} else if (isGemini(ocrModel)) {
+speed.fallback = "no_key";
+}
+if (speed.fallback) speed.model = FALLBACK_MODEL;
+if (!out || speed.fallback) {
+out = await postAnthropicStream(buildOcrRequest(env, images, speed.model), onText);
 }
 const { res, data } = out;
+speed.model = data?.model || speed.model;
+speed.usage = data?.usage;
 const ms = Date.now() - t0;
-if (!res || !res.ok) {
-console.error("ocr error", used, res?.status, data?.error?.message || out.netError || "");
-return { text: "", ms, inTok: 0, outTok: 0, model: used };
+if (!res?.ok) {
+speed.error = speedReason(out);
+console.error("ocr error", speed.model, speed.error);
+return { text: "", ms, inTok: 0, outTok: 0, model: speed.model };
 }
 const text = (data?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
-return { text, ms, inTok: usageTokens(data?.usage), outTok: data?.usage?.output_tokens || 0, model: used };
+speed.error = data?.stop_reason === "refusal" ? "refusal"
+: data?.stop_reason === "max_tokens" ? "max_tokens"
+: text ? null : "empty_output";
+return { text, ms, inTok: usageTokens(data?.usage), outTok: data?.usage?.output_tokens || 0, model: speed.model };
+} catch {
+return { text: "", ms: Date.now() - t0, inTok: 0, outTok: 0, model: speed.model };
+} finally {
+speed.total = Date.now() - t0;
+recordSpeed(env, ctx, user, "ocr", t0, speed);
+}
 }
 
 function usageTokens(u) {
@@ -1158,18 +1195,27 @@ return (u?.input_tokens || 0) + (u?.cache_read_input_tokens || 0) + (u?.cache_cr
 
 // 번역 한 건. emit 이 있으면 진행 중 사건({type:"meta"|"delta"|"reset"})을 흘려보낸다.
 // 돌려주는 값: { ok:true, result } 또는 { ok:false, status, error, extra }
-async function runTranslate(env, request, user, args, emit) {
+async function runTranslate(env, request, user, args, emit, ctx) {
+const at = Date.now();
+const speed = { model: args.model, fallback: null, error: "server_error", first: null };
+try {
+return await translateOnce(env, request, user, args, emit, ctx, at, speed);
+} finally {
+speed.total ??= Date.now() - at;
+recordSpeed(env, ctx, user, args.images.length ? "image" : "text", at, speed);
+}
+}
+
+async function translateOnce(env, request, user, args, emit, ctx, t0, speed) {
 const { model, images, text } = args;
-const t0 = Date.now();
 const imageMode = images.length ? args.imageMode || IMAGE_MODE_DEFAULT : "";
-const ocrPromise = imageMode === "split" ? runOcr(env, images, args.ocrModel || OCR_MODEL, args.ocrThinking) : null;
+const ocrPromise = imageMode === "split" ? runOcr(env, ctx, user, images, args.ocrModel || OCR_MODEL, args.ocrThinking) : null;
+if (ocrPromise) ctx?.waitUntil?.(ocrPromise);
 
 let sentLen = 0;
 let dirSent = false;
-let firstMs = 0;
-const onText = emit
-? (raw) => {
-if (!dirSent) {
+const onText = (raw) => {
+if (emit && !dirSent) {
 const d = partialField(raw, "direction");
 if (d?.done) {
 dirSent = true;
@@ -1177,23 +1223,19 @@ emit({ type: "meta", direction: d.text === "target->ko" ? "target->ko" : "ko->ta
 }
 }
 const p = partialField(raw, "translation");
-if (p && p.text.length > sentLen) {
-if (!firstMs) firstMs = Date.now() - t0;
-emit({ type: "delta", text: p.text.slice(sentLen) });
+if (p && p.text.length > sentLen && (sentLen || p.text.trim())) {
+if (speed.first === null) speed.first = Date.now() - t0;
+emit?.({ type: "delta", text: p.text.slice(sentLen) });
 sentLen = p.text.length;
 }
-}
-: null;
-const onReset = emit
-? () => {
-if (sentLen) emit({ type: "reset" });
+};
+const onReset = () => {
+if (sentLen) emit?.({ type: "reset" });
 sentLen = 0;
 dirSent = false;
-}
-: null;
+};
 
 // Gemini 길 → 429 · 5xx · 시간 초과면 한 번만 Claude Sonnet 5 로. 키가 아직 없어도 Claude 로(배포 순서가 뒤바뀌어도 안전).
-let usedModel = model;
 let fallback = null;
 let res;
 let data;
@@ -1214,31 +1256,38 @@ if (isGemini(model) && env.GEMINI_API_KEY) {
 const s = res ? res.status : 0;
 if (s === 0 || s === 429 || s >= 500) {
 console.error("gemini → claude", s, request.cf?.colo, netError || data?.error?.message || "");
-fallback = { from: model, status: s, reason: netError || data?.error?.status || "" };
+speed.fallback = speedReason({ res, netError });
+fallback = { from: model, status: s, reason: netError || data?.error?.status || speed.fallback };
 onReset?.();
-usedModel = FALLBACK_MODEL;
+speed.model = FALLBACK_MODEL;
 ({ res, data, netError } = await claudeCall(FALLBACK_MODEL));
 }
 } else {
 if (isGemini(model)) {
 console.error("gemini key missing → claude");
-fallback = { from: model, status: 0, reason: "no_key" };
-usedModel = FALLBACK_MODEL;
+speed.fallback = "no_key";
+fallback = { from: model, status: 0, reason: speed.fallback };
+speed.model = FALLBACK_MODEL;
 }
-({ res, data, netError } = await claudeCall(usedModel));
+({ res, data, netError } = await claudeCall(speed.model));
 }
-const provider = isGemini(usedModel) ? "Gemini" : "Anthropic";
+const provider = isGemini(speed.model) ? "Gemini" : "Anthropic";
 const modelMs = Date.now() - t0;
+speed.model = data?.model || speed.model;
+speed.usage = data?.usage;
 
 if (!res) {
-console.error("translate network error", usedModel, request.cf?.colo, netError);
+speed.error = speedReason({ res, netError });
+console.error("translate network error", speed.model, request.cf?.colo, netError);
 return { ok: false, status: 503, error: `번역 서버(${provider})에 닿지 못했습니다. 잠시 후 다시 시도해 주세요.` };
 }
 
 if (!res.ok) {
+speed.error = speedReason({ res, netError });
 const apiMessage = data?.error?.message || "";
 if (provider === "Gemini") {
 if (isGeminiRegionBlock(res.status, data)) {
+speed.error = "region_block";
 console.error("gemini region block", request.cf?.colo, apiMessage);
 return { ok: false, status: 503, error: "번역 서버가 잠시 막힌 경로를 거쳤습니다. 다시 시도해 주세요.", extra: { code: "region_block" } };
 }
@@ -1248,6 +1297,7 @@ return { ok: false, status: keyErr ? 502 : res.status, error: describeHttpError(
 }
 if (isRegionBlock(res.status, data)) {
 // 키 문제가 아니다. 잘못된 안내(「API 키 문제」)를 하지 않는다.
+speed.error = "region_block";
 console.error("anthropic region block", request.cf?.colo, apiMessage);
 return { ok: false, status: 503, error: "번역 서버가 잠시 막힌 경로를 거쳤습니다. 다시 시도해 주세요.", extra: { code: "region_block" } };
 }
@@ -1257,9 +1307,11 @@ return { ok: false, status, error: describeHttpError(res.status, apiMessage, pro
 }
 
 if (data?.stop_reason === "refusal") {
+speed.error = "refusal";
 return { ok: false, status: 422, error: "모델이 이 문장의 번역을 거절했습니다. 표현을 바꿔 다시 시도해 주세요." };
 }
 if (data?.stop_reason === "max_tokens") {
+speed.error = "max_tokens";
 return { ok: false, status: 413, error: "입력이 너무 길어 번역이 잘렸습니다. 나눠서 번역해 주세요." };
 }
 
@@ -1268,9 +1320,11 @@ let parsed;
 try {
 parsed = JSON.parse(raw);
 } catch {
+speed.error = "invalid_output";
 return { ok: false, status: 502, error: "번역 결과를 해석하지 못했습니다. 다시 시도해 주세요." };
 }
-if (typeof parsed.translation !== "string" || !parsed.translation.trim()) {
+if (typeof parsed?.translation !== "string" || !parsed.translation.trim()) {
+speed.error = "empty_output";
 if (images.length) {
 return { ok: false, status: 422, error: "이미지에서 읽을 수 있는 글자를 찾지 못했습니다. 더 밝고 또렷한 사진으로 다시 시도해 주세요." };
 }
@@ -1314,13 +1368,13 @@ translation,
 note: (parsed.note || "").trim(),
 extractedText: (parsed.extracted_text || "").trim(),
 // 실제로 쓴 모델(예비로 넘어갔으면 Claude). Gemini 는 modelVersion, Claude 는 응답의 model.
-model: data?.model || usedModel,
+model: speed.model,
 ...(fallback ? { fallback } : {}),
 prompt: args.version,
 timing: {
 total: Date.now() - t0,
 model: modelMs,
-first: firstMs || null,
+first: speed.first,
 ocr: null,
 ocrModel: null,
 cacheRead: data?.usage?.cache_read_input_tokens || 0,
@@ -1331,6 +1385,8 @@ thoughts: data?.usage?.thoughts_tokens || 0,
 },
 };
 
+speed.total = result.timing.total;
+speed.error = null;
 if (!ocrPromise) {
 await recordUsage(null);
 return { ok: true, result };
@@ -1386,7 +1442,7 @@ const args = { model, room, text, userNote, history, images, version, effort, im
 
 // 옛 앱(캐시된 PWA)은 stream 을 모른다 → 예전처럼 한 번에 JSON.
 if (body.stream !== true) {
-const out = await runTranslate(env, request, user, args, null);
+const out = await runTranslate(env, request, user, args, null, ctx);
 return out.ok ? json(out.result, 200, request, env) : fail(out.error, out.status, request, env, out.extra);
 }
 
@@ -1404,7 +1460,7 @@ closed = true;
 const work = (async () => {
 try {
 send({ type: "start" });
-const out = await runTranslate(env, request, user, args, send);
+const out = await runTranslate(env, request, user, args, send, ctx);
 if (out.ok) {
 send({ type: "done", result: out.result });
 if (out.later) {
@@ -1618,6 +1674,52 @@ const usage = await env.DB.prepare(
 return json({ users: users.results || [], invites: invites.results || [], usage: usage.results || [] }, 200, request, env);
 }
 
+async function handleAdminSpeed(request, env, user, daysParam) {
+if (user.role !== "admin") return fail("관리자만 사용할 수 있습니다.", 403, request, env);
+const days = Math.min(SPEED_RETENTION_DAYS, Math.max(1, Math.trunc(Number(daysParam) || 7)));
+const since = Date.now() - days * SPEED_DAY_MS;
+const [stats, reasons] = await env.DB.batch([
+env.DB.prepare(`
+WITH recent AS (
+SELECT kind, first_ms, total_ms, fallback_reason FROM translate_log WHERE at >= ?
+),
+counts AS (
+SELECT kind, COUNT(*) AS count, COUNT(fallback_reason) AS fallbacks,
+SUM(total_ms > 10000) AS over10s
+FROM recent GROUP BY kind
+),
+samples AS (
+SELECT kind, 'first' AS metric, first_ms AS ms FROM recent WHERE first_ms IS NOT NULL
+UNION ALL
+SELECT kind, 'total', total_ms FROM recent
+),
+ranked AS (
+SELECT kind, metric, ms,
+ROW_NUMBER() OVER (PARTITION BY kind, metric ORDER BY ms) AS pos,
+COUNT(*) OVER (PARTITION BY kind, metric) AS n
+FROM samples
+)
+SELECT counts.*, metric,
+AVG(CASE WHEN pos IN ((n + 1) / 2, (n + 2) / 2) THEN ms END) AS median,
+MAX(CASE WHEN pos = (n * 9 + 9) / 10 THEN ms END) AS p90,
+MAX(ms) AS max
+FROM counts JOIN ranked USING (kind)
+GROUP BY kind, metric`).bind(since),
+env.DB.prepare(`
+SELECT kind, fallback_reason AS reason, COUNT(*) AS count
+FROM translate_log WHERE at >= ? AND fallback_reason IS NOT NULL
+GROUP BY kind, fallback_reason`).bind(since),
+]);
+const byKind = Object.fromEntries(["text", "image", "ocr"].map((kind) => [kind, {
+count: 0, first: null, total: null, fallbacks: 0, fallbackReasons: {}, over10s: 0,
+}]));
+for (const { kind, count, fallbacks, over10s, metric, median, p90, max } of stats.results) {
+Object.assign(byKind[kind], { count, fallbacks, over10s, [metric]: { median, p90, max } });
+}
+for (const { kind, reason, count } of reasons.results) byKind[kind].fallbackReasons[reason] = count;
+return json({ days, byKind }, 200, request, env);
+}
+
 // 관리자: 이 키로 쓸 수 있는 Gemini 모델 목록(GET /v1beta/models). 모델 ID 를 고를 때 본다 — 키는 내보내지 않는다.
 async function handleAdminModels(request, env, user) {
 if (user.role !== "admin") return fail("관리자만 사용할 수 있습니다.", 403, request, env);
@@ -1724,6 +1826,7 @@ return handleSyncPull(request, env, user, Number(url.searchParams.get("since") |
 if (path === "/api/sync" && request.method === "POST") return handleSyncPush(request, env, user, body);
 if (path === "/api/admin/invites" && request.method === "POST") return handleCreateInvites(request, env, user, body);
 if (path === "/api/admin/overview" && request.method === "GET") return handleAdminOverview(request, env, user);
+if (path === "/api/admin/speed" && request.method === "GET") return handleAdminSpeed(request, env, user, url.searchParams.get("days"));
 if (path === "/api/admin/models" && request.method === "GET") return handleAdminModels(request, env, user);
 
 return fail("알 수 없는 경로입니다.", 404, request, env);

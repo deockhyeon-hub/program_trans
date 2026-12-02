@@ -1,5 +1,5 @@
-// Workbox 7.4.1 (CDN) 서비스워커. 배포할 때 버전 숫자를 올릴 필요 없다.
-// 화면(HTML)은 네트워크 먼저(3초 넘으면 캐시), CSS/JS 는 캐시를 먼저 보여 주고 뒤에서 새로 받는다.
+// Workbox 7.4.1 (CDN) 서비스워커.
+// 화면(HTML)과 CSS · JS 는 네트워크 먼저(3초 넘으면 캐시).
 // 번역 요청(바깥 API)은 캐시하지 않는다 : 같은 주소(origin)가 아니면 아무 라우트도 안 만든다.
 importScripts("https://storage.googleapis.com/workbox-cdn/releases/7.4.1/workbox-sw.js");
 
@@ -52,7 +52,7 @@ registerRoute(
 // 10분 동안 옛 JS 를 돌려준다(11-19 실측). cache: "no-cache" 로 매번 서버에 물어본다(안 바뀌었으면 304 로 가벼움).
 registerRoute(
   (c) => sameOrigin(c) && ["style", "script", "manifest"].includes(c.request.destination),
-  new NetworkFirst({ cacheName: "biztr-static", networkTimeoutSeconds: 3, fetchOptions: { cache: "no-cache" } }),
+  new NetworkFirst({ cacheName: "biztr-static-v2", networkTimeoutSeconds: 3, fetchOptions: { cache: "no-cache" } }),
 );
 registerRoute(
   (c) => sameOrigin(c) && (["image", "font"].includes(c.request.destination) || c.url.pathname.endsWith(".woff2")),
@@ -61,5 +61,5 @@ registerRoute(
 
 // 옛 손수 캐시(biztr-shell-v*)는 지운다.
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("biztr-shell-")).map((k) => caches.delete(k)))));
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("biztr-shell-") || k === "biztr-static").map((k) => caches.delete(k)))));
 });
