@@ -781,7 +781,7 @@ const msg = data?.error?.message || "";
 return type === "forbidden" || /request not allowed/i.test(msg);
 }
 
-// Anthropic SSE 를 사건 하나씩 꺼낸다.
+// Anthropic과 Gemini의 SSE를 사건 하나씩 꺼낸다.
 // signal 이 끊기면(시간 초과) 읽기를 멈춘다 — 몸통이 멈춘 채 기다리지 않게.
 async function* sseEvents(stream, signal) {
 const reader = stream.getReader();
@@ -793,7 +793,9 @@ let buf = "";
 for (;;) {
 const { value, done } = await reader.read();
 if (done) break;
-buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+// 조각 끝의 \r은 다음 조각의 \n과 붙을 수 있다.
+buf += dec.decode(value, { stream: true });
+buf = buf.replace(/\r\n/g, "\n");
 let k;
 while ((k = buf.indexOf("\n\n")) >= 0) {
 const chunk = buf.slice(0, k);

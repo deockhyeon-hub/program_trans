@@ -53,11 +53,19 @@ for (const role of ["member", "admin"]) {
 }
 
 const encoder = new TextEncoder();
-function sse(events, keepOpen = false, repeat) {
+function sse(events, keepOpen = false, repeat, splitBeforeStop = false) {
   let interval;
   return new Response(new ReadableStream({
     start(controller) {
-      const send = (event) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+      const send = (event) => {
+        const data = `data: ${JSON.stringify(event)}`;
+        if (splitBeforeStop && event.type === "message_delta") {
+          controller.enqueue(encoder.encode(`${data}\r\n\r`));
+          controller.enqueue(encoder.encode("\n"));
+        } else {
+          controller.enqueue(encoder.encode(`${data}\n\n`));
+        }
+      };
       events.forEach(send);
       if (repeat) interval = setInterval(() => send(repeat), 5);
       if (!keepOpen) controller.close();
@@ -73,12 +81,12 @@ const gemini = {
   modelVersion: "gemini-test",
   usageMetadata: { promptTokenCount: 14, candidatesTokenCount: 4, thoughtsTokenCount: 2 },
 };
-const claude = (text, complete = true) => sse([
+const claude = (text, complete = true, splitBeforeStop = false) => sse([
   { type: "message_start", message: { model: "claude-test", usage: { input_tokens: 12 } } },
   { type: "content_block_delta", delta: { type: "text_delta", text } },
   { type: "message_delta", usage: { output_tokens: 3 } },
   ...(complete ? [{ type: "message_stop" }] : []),
-]);
+], false, undefined, splitBeforeStop);
 
 const streamRequest = { text: "안녕하세요", stream: true };
 const logRows = () => db.prepare("SELECT * FROM translate_log ORDER BY id").all();
@@ -159,6 +167,18 @@ test("번역 속도", { timeout: 5000 }, async (t) => {
       ["ocr", "claude-test", "first timeout"],
     ]);
     assert.ok(rows[1].first_ms >= 75);
+  });
+
+  await t.test("Claude 끝 신호 앞 줄바꿈이 나뉘어도 사진 번역과 받아 적기가 끝난다", async () => {
+    const before = claudeCalls;
+    geminiReply = () => new Response("{}", { status: 503 });
+    claudeReply = (ocr) => claude(ocr ? "original" : translation("Claude"), true, true);
+    const { data } = await call("/api/translate", {
+      ...streamRequest, images: [{ mediaType: "image/png", data: "AA==" }],
+    });
+    assert.equal(result(data)?.translation, "Claude");
+    assert.equal(data.find(({ type }) => type === "source")?.text, "original");
+    assert.equal(claudeCalls - before, 2);
   });
 
   await t.test("Claude 받아 적기가 두 번 다 끝 신호 없이 끊기면 원문을 비우고 실패를 기록한다", async () => {

@@ -1,8 +1,8 @@
 # TRSPEED_1203 인계
 
-- 가지는 `wt/1203-transspeed`, 마지막으로 확인한 커밋은 `3af467cdf5d0aa7311b5392ce7a40c7cf8a7fb06`이고 로컬 `origin/main` 기준은 `4b7322517fce1421a38b95092b790a27f9890510`이다.
+- 가지는 `wt/1203-transspeed`, 마지막으로 확인한 커밋은 `46d4c47f8c055922e89edd7565fefe3f2143aa2c`이고 로컬 `origin/main` 기준은 `4b7322517fce1421a38b95092b790a27f9890510`이다.
 - `git fetch -q origin`은 작업 트리의 `FETCH_HEAD`가 읽기 전용이라 실패했다. 로컬 원격 참조와 작업 시작 시 인계 파일 유무를 확인했다.
-- 변경은 이 작업 폴더에만 있다. 작업 경로는 `/tmp/claude-0/-home-user/411f0f9e-d0d0-58c3-ac27-e6006022249f/scratchpad/wt_trans`다. 검토 1회차 수정도 이 경로에 로컬로만 있다. 커밋, push, DEVLOG 작성은 총괄 몫이다.
+- 작업 경로는 `/tmp/claude-0/-home-user/411f0f9e-d0d0-58c3-ac27-e6006022249f/scratchpad/wt_trans`다. 검토 2회차 변경은 이 경로의 `worker/index.js`, `tools/translate-speed.test.mjs`, `HANDOFF.md`에 로컬로만 있다. 커밋, push, DEVLOG 작성은 총괄 몫이다.
 
 ## 한 일
 
@@ -15,6 +15,9 @@
 - Claude 번역과 받아 적기에 공통으로 쓰는 흘려받기에서 `message_stop`과 `stop_reason`이 모두 없으면 `stream: incomplete` 오류로 한 번 더 요청한다. 번역은 기존 방식대로 이전에 흘려보낸 글을 비우고 다시 시작한다. 받아 적기가 두 번 다 끊기면 원문을 비우고 속도 기록에 `network_error`를 남긴다.
 
 ## 시험
+
+- 검토 2회차에서 Claude와 Gemini가 공통으로 쓰는 `sseEvents`를 고쳤다. 새 조각을 버퍼에 붙인 뒤 `\r\n`을 `\n`으로 바꾼다. Claude의 `message_stop` 직전 `\r\n\r\n`을 두 조각으로 나눈 시험에서 수정 전 실패를 재현했고, 수정 후 사진 번역과 원문 받아 적기가 재시도 없이 끝났다.
+- 검토 2회차 시험은 `node tools/translate-speed.test.mjs` 11개 항목 통과, `node tools/humanize/humanize.test.mjs` 40/40 통과, `node --check worker/index.js` 및 `git diff --check` 통과.
 
 - `node tools/translate-speed.test.mjs` — 검토 1회차 수정 후 10개 항목 통과. Claude 받아 적기가 두 번 다 끊기면 번역은 제공하고 원문은 비우며 실패 기록을 남기는지 확인했다. 연결·첫 글자 50ms, 받아 적기 80ms, 조각 사이 60ms로 줄여 시험했다. 기록·정리·쓰기 실패·관리자 403·요약 계산도 확인했다.
 - `node tools/humanize/humanize.test.mjs` — 40/40 통과.
@@ -29,3 +32,4 @@
 
 - 12-02 23:44 한국 시각에 Codex가 변경과 모의 시험을 마치고 총괄에 인계했다.
 - 12-02 23:55 한국 시각에 Codex가 검토 1회차 두 항목을 반영하고 지정 시험을 마쳤다.
+- 12-02 23:59 한국 시각에 Codex가 검토 2회차 P2를 반영하고 지정 시험을 마쳤다.
