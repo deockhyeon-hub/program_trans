@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import worker from "../worker/index.js";
 
 const db = new DatabaseSync(":memory:");
@@ -167,6 +168,24 @@ test("번역 속도", { timeout: 5000 }, async (t) => {
       ["ocr", "claude-test", "first timeout"],
     ]);
     assert.ok(rows[1].first_ms >= 75);
+  });
+
+  await t.test("사진 single 모드에서 원문이 첫 마감을 넘어 이어져도 번역을 기다린다", async () => {
+    const before = claudeCalls;
+    geminiReply = () => new Response(ReadableStream.from((async function* () {
+      const chunks = ['{"extracted_text":"one', " two", " three", " four", '","translation":"Gemini"}'];
+      for (const [index, chunk] of chunks.entries()) {
+        if (index) await delay(30);
+        yield encoder.encode(`data: ${JSON.stringify(candidate(chunk))}\n\n`);
+      }
+    })()));
+    const { data } = await call("/api/translate", {
+      ...streamRequest, imageMode: "single", images: [{ mediaType: "image/png", data: "AA==" }],
+    }, "admin");
+    assert.equal(result(data)?.translation, "Gemini");
+    assert.equal(result(data).extractedText, "one two three four");
+    assert.equal(claudeCalls, before);
+    assert.ok(logRows().at(-1).first_ms >= Number(env.GEMINI_FIRST_IMAGE_MS));
   });
 
   await t.test("Claude 끝 신호 앞 줄바꿈이 나뉘어도 사진 번역과 받아 적기가 끝난다", async () => {

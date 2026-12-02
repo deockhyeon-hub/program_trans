@@ -1048,7 +1048,11 @@ text += part.text;
 grew = true;
 }
 if (grew) {
-if (!started) started = Boolean((request.ocr ? text : partialField(text, "translation")?.text)?.trim());
+if (!started) {
+started = request.ocr
+? Boolean(text.trim())
+: ["translation", "extracted_text", "note"].some((key) => partialField(text, key)?.text.trim());
+}
 if (started) touch();
 onText?.(text);
 }
