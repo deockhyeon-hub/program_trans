@@ -288,6 +288,7 @@ textarea.ds-input{min-height:0;resize:vertical}
   font:var(--ds-fw-regular) var(--ds-fs-13)/1.5 var(--ds-code);color:var(--ds-fg-neutral);white-space:pre-wrap;word-break:break-all;user-select:all}
 .only-ios{display:none} .is-ios .only-ios{display:block}
 .only-android{display:none} .is-android .only-android{display:flex;flex-direction:column;gap:var(--ds-sp-3)}
+.tr-hint--warn{color:var(--ds-fg-warning);background:var(--ds-bg-warning-weak);padding:var(--ds-sp-2) var(--ds-sp-3);border-radius:var(--ds-r-sm)} /* CHROMEIME_1205 */
 .tr-steps{margin:0;padding-left:1.4em;font-size:var(--ds-fs-13);line-height:1.7;color:var(--ds-fg-neutral)}
 #set-flag-url{flex:1;min-width:0;font-size:var(--ds-fs-12)}
 

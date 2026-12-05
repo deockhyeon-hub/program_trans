@@ -13,7 +13,7 @@ import {
 const $ = (id) => document.getElementById(id);
 
 // 화면 판(설정 맨 아래에 보인다). 배포할 때 고친다 — 직원 기기가 새 판인지 확인하는 용도.
-const APP_BUILD = "11-19 22:40";
+const APP_BUILD = "12-05 18:55";
 
 let auth = api.loadAuth();          // { token, user, expiresAt }
 let state = null;                    // 로그인 후 채워진다
@@ -1438,6 +1438,32 @@ async function takeSharedFiles() {
   }
 }
 
+// CHROMEIME_1205: 안드로이드 크롬 158 · 159 는 키보드 클립보드 사진을 받는 실험 설정
+// (Enable IME media insertion, chrome://flags/#enable-android-media-insertion)이 만료(155)돼
+// 켜 둔 것도 꺼지고 다시 켤 수 없다(크롬 소스 flag-metadata.json · 157 은 M155 살리기로 됐음).
+// 160 부터 만료가 180 으로 늘어 다시 켤 수 있다 → 그동안 입력칸 아래 안내와 설정 절을 바꿔
+// «캡처는 공유 → Biz 번역» 으로 이끈다. 160 이 되면 저절로 원래 안내로 돌아간다.
+function androidChromeMajor() {
+  const ua = navigator.userAgent;
+  if (!/Android/i.test(ua) || /SamsungBrowser|EdgA|OPR|Firefox|wv\)/i.test(ua)) return 0;
+  return Number((ua.match(/Chrome\/(\d+)/) || [])[1] || 0);
+}
+
+function markChromeIme() {
+  const v = androidChromeMajor();
+  if (!v) return;
+  if ($("set-flag-157")) $("set-flag-157").hidden = v !== 157;
+  if (v < 158 || v > 159) return;
+  const hint = document.querySelector(".tr-composer__hint.tr-mob");
+  if (hint) hint.textContent = "캡처는 도구 막대의 공유 → Biz 번역 · 복사한 사진은 미리보기를 누르기 · 갤러리 사진은 사진 단추";
+  if ($("set-flag-gone")) {
+    $("set-flag-ver").textContent = String(v);
+    $("set-flag-gone").hidden = false;
+    $("set-flag-steps").hidden = true;
+    $("set-flag-row").hidden = true;
+  }
+}
+
 function init() {
   $("room-f-lang").replaceChildren(...LANGUAGES.map((l) => {
     const opt = h("option", "", `${l.label} (${l.name})`);
@@ -1446,6 +1472,7 @@ function init() {
   }));
   if (/iPad|iPhone|iPod/.test(navigator.userAgent)) document.documentElement.classList.add("is-ios");
   if (/Android/i.test(navigator.userAgent)) document.documentElement.classList.add("is-android");
+  markChromeIme();
   // 한 방 모드 켜기 · 끄기: 주소 끝 ?one=1 · ?one=0 (이 기기에 저장하고 주소에서 뛴다)
   const query = new URLSearchParams(location.search);
   if (query.has("one")) {
